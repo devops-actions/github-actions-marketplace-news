@@ -5,7 +5,7 @@ repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/marketplace-script-tests.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/scripts" "$tmp/bin"
-cp "$repo_root/scripts/archive-old-posts.sh" "$repo_root/scripts/build-hugo-with-recovery.sh" "$tmp/scripts/"
+cp "$repo_root/scripts/archive-old-posts.sh" "$repo_root/scripts/build-hugo-with-recovery.sh" "$repo_root/scripts/fix-hugo-content.sh" "$tmp/scripts/"
 
 # The fake clock makes archive boundaries deterministic without modifying production code.
 cat > "$tmp/bin/python3" <<'EOF'
@@ -29,6 +29,17 @@ case "$HUGO_MODE" in
     recover)
         file="$PWD/content/posts/broken.md"
         [[ -f "$file" ]] || exit 0
+        ;;
+    recover-page-meta)
+        # Output of Hugo 0.160.1 for a title that is not valid YAML
+        file="$PWD/content/posts/broken.md"
+        [[ -f "$file" ]] || exit 0
+        printf 'ERROR error building site: assemble: failed to create page from pageMetaSource /posts/broken: "%s:2:15": [1:15] value is not allowed in this context\n' "$file"
+        exit 1
+        ;;
+    layout)
+        printf 'ERROR error building site: assemble: "%s:1:1": broken layout\n' "$PWD/layouts/broken.html"
+        exit 1
         ;;
     missing) file="$PWD/content/posts/missing.md" ;;
     exhausted) file="$PWD/content/posts/broken-$count.md" ;;
@@ -113,6 +124,20 @@ run_expect 2 env HUGO_MODE=recover bash "$tmp/scripts/build-hugo-with-recovery.s
 grep -Fxq 'content/posts/broken.md|78:23|shortcode has no name' failed-files.log || fail 'recovery log missing error details'
 [[ $(<hugo-calls) == 2 ]] || fail 'recovered build did not retry once'
 
+new_case hugo-recovered-page-meta
+echo broken > content/posts/broken.md
+echo good > content/posts/good.md
+run_expect 2 env HUGO_MODE=recover-page-meta bash "$tmp/scripts/build-hugo-with-recovery.sh" https://example.invalid/
+[[ ! -e content/posts/broken.md && -f failed-posts-backup/broken.md && -f content/posts/good.md ]] || fail 'page meta recovery did not isolate broken post'
+grep -Fxq 'content/posts/broken.md|2:15|[1:15] value is not allowed in this context' failed-files.log || fail 'page meta recovery log missing error details'
+[[ $(<hugo-calls) == 2 ]] || fail 'page meta recovery did not retry once'
+
+new_case hugo-layout
+mkdir layouts
+echo broken > layouts/broken.html
+run_expect 1 env HUGO_MODE=layout bash "$tmp/scripts/build-hugo-with-recovery.sh" https://example.invalid/
+[[ -f layouts/broken.html && ! -s failed-files.log ]] || fail 'a layout file was set aside'
+
 new_case hugo-unrecognized
 echo good > content/posts/good.md
 run_expect 1 env HUGO_MODE=unrecognized bash "$tmp/scripts/build-hugo-with-recovery.sh" https://example.invalid/
@@ -129,4 +154,49 @@ run_expect 1 env HUGO_MODE=exhausted bash "$tmp/scripts/build-hugo-with-recovery
 [[ $(<hugo-calls) == 10 && $(wc -l < failed-files.log) -eq 10 ]] || fail 'retry limit or failure log incorrect'
 grep -q 'Failed to build after 10 attempts' output.log || fail 'retry exhaustion not reported'
 
-echo 'Offline archive and Hugo recovery regressions passed.'
+# Each pair is the title as imported and the title expected after the fixer ran.
+new_case fix-titles
+titles=(
+    '[Test] Container image scan'   '"[Test] Container image scan"'
+    '{braces} first'                '"{braces} first"'
+    '*star'                         '"*star"'
+    '&anchor'                       '"&anchor"'
+    '!bang'                         '"!bang"'
+    '%percent'                      '"%percent"'
+    '@scope/name'                   '"@scope/name"'
+    '`code` title'                  '"`code` title"'
+    '> arrow'                       '"> arrow"'
+    '- dash'                        '"- dash"'
+    '#hash'                         '"#hash"'
+    'Build: deploy'                 '"Build: deploy"'
+    'Trailing colon:'               '"Trailing colon:"'
+    'Issue #1 and #2'               '"Issue #1 and #2"'
+    '"Quoted" start'                '"\"Quoted\" start"'
+    '[C:\temp] path'                '"[C:\\temp] path"'
+    '[Tést] 🚀'                     '"[Tést] 🚀"'
+    'Plain title'                   'Plain title'
+    'Setup [beta] C# (v1) a:b -x'   'Setup [beta] C# (v1) a:b -x'
+    '-dash'                         '-dash'
+    '"[Done] already"'              '"[Done] already"'
+    "'[Done] it''s fine'"           "'[Done] it''s fine'"
+)
+mkdir expected
+for ((i = 0; i < ${#titles[@]}; i += 2)); do
+    for kind in content/posts expected; do
+        title=${titles[i]}
+        [[ $kind == content/posts ]] || title=${titles[i + 1]}
+        printf -- '---\ntitle: %s\ndate: 2026-12-29\n---\n\ntitle: [Body] stays\n' "$title" > "$kind/$i.md"
+    done
+done
+# CRLF line endings, a multi-line title, and posts without a front matter title
+printf -- '---\r\ntitle: [Test] crlf\r\n---\r\n' > content/posts/crlf.md
+printf -- '---\r\ntitle: "[Test] crlf"\r\n---\r\n' > expected/crlf.md
+printf -- '---\ntitle: >\n  folded: text\n---\n' | tee content/posts/folded.md > expected/folded.md
+printf -- '---\ndraft: false\n---\ntitle: [Body] stays\n' | tee content/posts/untitled.md > expected/untitled.md
+: | tee content/posts/empty.md > expected/empty.md
+run_expect 2 bash "$tmp/scripts/fix-hugo-content.sh"
+diff -r expected content/posts >&2 || fail 'title fixer produced unexpected content'
+run_expect 0 bash "$tmp/scripts/fix-hugo-content.sh"
+diff -r expected content/posts >&2 || fail 'title fixer is not idempotent'
+
+echo 'Offline archive, content fixer and Hugo recovery regressions passed.'

@@ -38,8 +38,9 @@ while [ $retry_count -lt $MAX_RETRIES ]; do
         exit 0  # Success
     fi
     
-    # Build failed, extract error information
-    error_line=$(grep -E "Error:.*shortcode|Error:.*assemble" build.log | head -1)
+    # Build failed, extract error information. Older Hugo versions start the line
+    # with "Error:", newer ones (seen with 0.160.1) with "ERROR".
+    error_line=$(grep -E "(Error:|ERROR ).*(shortcode|assemble)" build.log | head -1)
     
     if [ -z "$error_line" ]; then
         echo "❌ Build failed with an unrecognized error:"
@@ -47,23 +48,23 @@ while [ $retry_count -lt $MAX_RETRIES ]; do
         exit 1
     fi
     
-    # Extract file path from error message
-    # Example: Error: error building site: assemble: "/path/to/file.md:78:23": shortcode has no name
-    failed_file=$(echo "$error_line" | grep -oP '"\K[^"]+(?=")' | head -1 | cut -d':' -f1)
+    # Extract the quoted "path:line:column" from the error message. Examples:
+    # Error: error building site: assemble: "/path/to/file.md:78:23": shortcode has no name
+    # ERROR error building site: assemble: failed to create page from pageMetaSource /posts/file: "/path/to/file.md:2:15": [1:15] value is not allowed in this context
+    location=$(echo "$error_line" | grep -oP '"\K[^"]+:\d+:\d+(?=")' | head -1)
     
-    if [ -z "$failed_file" ]; then
+    if [ -z "$location" ]; then
         echo "❌ Could not identify problematic file from error:"
         echo "$error_line"
         exit 1
     fi
     
-    # Extract line and column numbers
-    line_col=$(echo "$error_line" | grep -oP '"\K[^"]+(?=")' | head -1 | cut -d':' -f2-3)
+    # Split into the file path and the line and column numbers
+    failed_file="${location%:*:*}"
+    line_col="${location#"$failed_file":}"
     
-    # Extract error message (using parameter expansion to avoid sed)
-    temp="${error_line#*: }"  # Remove everything before first colon
-    temp="${temp#*: }"  # Remove everything before second colon
-    error_msg="${temp#*\": }"  # Remove everything before quote and colon
+    # The error message is everything after the quoted location
+    error_msg="${error_line#*"\"$location\": "}"
     
     echo ""
     echo "⚠️  Build failed due to: $failed_file"
@@ -77,6 +78,12 @@ while [ $retry_count -lt $MAX_RETRIES ]; do
     
     # Get relative path for better logging
     relative_path=$(realpath --relative-to="$(pwd)" "$failed_file")
+    
+    # Only posts can be set aside; a broken layout or config needs a real fix
+    if [[ "$relative_path" != content/* ]]; then
+        echo "❌ Not a content file, so it cannot be set aside: $relative_path"
+        exit 1
+    fi
     
     # Move the problematic file to backup
     backup_path="$FAILED_FILES_DIR/$(basename "$failed_file")"

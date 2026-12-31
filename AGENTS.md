@@ -48,6 +48,8 @@ content from needing to be removed in the first place.
   character (e.g., U+2026 `…`). Hugo's parser requires shortcode names to
   start with `[a-zA-Z0-9_-]`; anything else is escaped with comment markers
   (`{{</* … */>}}`) so Hugo skips parsing but still renders the literal text.
+- Unquoted front matter titles that are not valid as a plain YAML string, such
+  as `title: [Test] Container image scan`. The title is put in double quotes.
 
 If the fixer modifies any files, the workflow commits and pushes them to the
 branch before the build proceeds. The script itself modifies content but does
