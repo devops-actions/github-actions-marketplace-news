@@ -49,6 +49,18 @@ The cutoff is the current local date minus `ARCHIVE_MONTHS` calendar months when
 For example, with a January 2026 cutoff, all 2025 directories and 2026/01
 and later are respectively removed and retained.
 
+### `fix-hugo-content.sh`
+
+This script repairs imported posts before the build, so they do not have to be removed:
+
+- Escapes shortcode-like text with an invalid name, such as `{{< … >}}`
+- Puts front matter titles in double quotes when they are not valid as a plain
+  YAML string, such as `title: [Test] Container image scan`
+
+**Exit Codes:**
+- `0`: Nothing to fix
+- `2`: One or more files were changed
+
 ### `build-hugo-with-recovery.sh`
 
 This script wraps the Hugo build process with automatic error recovery:
@@ -56,7 +68,7 @@ This script wraps the Hugo build process with automatic error recovery:
 **Features:**
 - Detects Hugo build errors automatically
 - Identifies the problematic file from error messages
-- Moves failed files to `failed-posts-backup/` directory
+- Moves failed files to `failed-posts-backup/` directory (only files under `content/`)
 - Retries the build without the problematic file
 - Logs all failures to `failed-files.log`
 - Exits with appropriate status codes
@@ -136,6 +148,7 @@ When a build error occurs:
    ```
    Error: error building site: assemble: "/path/to/file.md:78:23": shortcode has no name
    ```
+   Newer Hugo versions start the line with `ERROR` instead of `Error:`; both are recognised.
 
 2. The script identifies and removes the problematic file:
    ```
